@@ -180,7 +180,9 @@ def verify_hashes(hashfile, base_dir):
                 print(f"{RED}-->{END} Hash does not match: {filepath}. Removing.")
                 os.remove(filepath)
         print()
-    else: raise FileNotFoundError("'hashes' file not found")
+    else:
+        shutil.rmtree(constants.CACHE_FOLDER, ignore_errors=True)
+        os.makedirs(constants.CACHE_FOLDER, exist_ok=True)
 
 # -- CACHE --
 
