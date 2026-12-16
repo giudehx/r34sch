@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "r34sch"
-version = "1.4"
+version = "1.4.1"
 description = "The unofficial command line version of the infamous Rule 34."
 readme = "README.md"
 requires-python = ">=3.11"
