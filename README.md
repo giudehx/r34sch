@@ -9,7 +9,7 @@
 R34Sch is available through the `pip` package manager, simply type:
 
 ```
-pip install r34sch==1.4
+pip install r34sch==1.4.1
 ```
 
 ### Building from source
