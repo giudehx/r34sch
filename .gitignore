@@ -4,3 +4,4 @@ r34sch/__pycache__/
 r34sch.egg-info/
 build.sh
 requirements.txt
+venv/

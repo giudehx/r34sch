@@ -14,144 +14,68 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import requests, random, os, time, sys
-from bs4 import BeautifulSoup
-from curl_cffi import const, requests as c_requests
-from dotenv import load_dotenv
-from requests.adapters import HTTPAdapter
-from urllib3.util import Retry
-import threading
-from r34sch import ui, config, constants
-load_dotenv()
-from r34sch.download import download,getsafe,downloadApi
+import os, time, sys, json, platform
+from r34sch import ui, config, constants, translators, rename
+from r34sch.download import downloadApi
 from r34sch.utils import vb_print
 
+from r34sch.ui import c_ui
+RED    = c_ui.RED
+YELLOW = c_ui.YELLOW
+GREEN  = c_ui.GREEN
+BLUE   = c_ui.BLUE
+END    = c_ui.END
+RED_BG = c_ui.RED_BG
 
-from r34sch.constants import API_THUMB_DOWNLOAD, URL
-# OG Image scrapper by ClaustAI/Kiyopon
-
-def parseUrl(hd_image,images,soup,pid,prompt):
-    detected = []
-    ui.run_spinner("--> scanning urls...")
-    while len(detected) < images:
-        if hd_image: links = soup.select('.image-list a')
-        else: links = soup.select('.image-list img')
-        if links == []: break
-        for a in links:
-            if len(detected) >= images: break
-            if hd_image: detected.append(a['href'])
-            else: detected.append(a['src'])
-        if len(detected) >= images: break
-        if len(detected) < images:
-            pid     += 1
-            pid      = 24 * pid
-            url      = f'{URL}/index.php?page=post&s=list&tags={prompt}&pid={pid}'
-            response = c_requests.get(url, impersonate="chrome")
-            soup     = BeautifulSoup(response.text, 'html.parser')
-    ui.stop_spinner()
-    time.sleep(0.125) # for spinner
-    return detected
-
-
-def main_old(prompt:str,
-              pid=1,
-              hd_image=True,
-              images=10,
-              output="r34out"):
-    if pid == 0:
-        print("r34sch: error: page 0 is not allowed")
-        exit(1)
-    npid=24*pid
-    if npid == 24: npid = 0
-    pid=npid
-    url = f'{URL}/index.php?page=post&s=list&tags={prompt}&pid={pid}'
-    response = c_requests.get(url, impersonate="chrome")
-    soup = BeautifulSoup(response.text, 'html.parser')
-    check_404 = soup.select_one(".content h1")
-    if "Nobody here but us chickens!".lower() in str(check_404).lower().strip():
-        print(f"r34sch: {RED}error:{END} nothing found for {prompt}, try to reformulate the prompt. or make it yourself.")
-        exit(1)
-    detected = parseUrl(hd_image,images,soup,pid,prompt)
-    if len(detected) < images:
-        print(f"r34sch: info: we've detected {len(detected)} images instead of {images}")
-        images = len(detected)
-    if not os.path.exists(os.path.expanduser(output)): os.makedirs(os.path.expanduser(output), exist_ok=True)
-    parsed=1
-    for url in detected:
-        if hd_image:
-            if parsed == images+1: break
-            img_url = URL+url
-            time.sleep(random.uniform(1,3))
-            print(f"[{parsed}/{images}] r34sch: {BLUE}parsing:{END} {img_url}")
-            try:
-                # Image parsing
-                headers = {
-                    'Referer': img_url,
-                    'Origin': img_url.split("/")[0]+"//"+img_url.split("/")[2]
-                }
-                img_response = getsafe(img_url, impersonate="chrome", headers=headers)
-                img_soup = BeautifulSoup(img_response.text, 'html.parser')
-                img_src = img_soup.select_one('.flexi img')['src']
-                img_src = img_src.replace(img_src[::-1].split('?')[0][::-1],'')[:-1]
-                download(img_src, out=output)
-            except:
-                # Video parsing
-                try:
-                    hd = {
-                        'Referer': img_url,
-                        'Origin': img_url.split("/")[0]+"//"+img_url.split("/")[2],
-                        "Cookie": config.extractcfg()["cookie"]
-                    }
-                    video_r = getsafe(img_url, impersonate="chrome", headers=hd)
-                    v_soup = BeautifulSoup(video_r.text, 'html.parser')
-                    v_src = v_soup.select_one('.flexi video').select_one('source')['src']
-                    v_src = v_src.replace(v_src[::-1].split('?')[0][::-1],'')[:-1]
-                    download(v_src, out=output)
-                except Exception as e:
-                    print(f"r34sch: {RED}error:{END} {e}, sorry!")
-                    parsed -= 1
-                    images -= 1
-        else:
-            if parsed == images+1: break
-            try:
-                img_src = url.replace(url[::-1].split('?')[0][::-1],'')[:-1]
-                download(img_src, out=output)
-            except Exception as e:
-                print(f"r34sch: {RED}error:{END} {e}, sorry!")
-        parsed += 1
-
-# prompt=input("Insert prompt (R34): ")
-# nimg = int(input("How many images?: "))
 def quiet():
     devnull=open(os.devnull,'w')
     os.dup2(devnull.fileno(),sys.stdout.fileno())
     os.dup2(devnull.fileno(),sys.stderr.fileno())
 
-
 import argparse
 from r34sch.constants import CONFIG_PATH
 
+def check_if_long_path_windows(output):
+    if len(output) >= 260 and platform.system().lower() == "windows":
+        if not rename.check_long_paths_windows():
+            print(f"r34sch: {YELLOW}warn:{END} output is larger than 260 bytes (long paths not enabled). ")
+            print(ui.fill_print("-", "-"))
+            ch = input("Enable long paths now? (requires administrator privileges) (y/N): ")
+            if ch.lower() == 'n' or ch == '':
+                print(f"r34sch: {RED}error:{END} aborted.")
+                exit(1)
+            elif ch.lower() == 'y':
+                rename.enable_long_paths_windows()
+                print(f"{GREEN}Done.{END} Reboot your computer for changes to take effect.")
+                exit(0)
+            else:
+                print(f"r34sch: {RED}error:{END} invalid option.")
+                exit(1)
+
 def main():
     try:
+
         parser = argparse.ArgumentParser(prog="r34sch")
-        parser.add_argument("prompt", help="The prompt (or tag, or id if -I is passed) for searching Rule 34 content", type=str, nargs="?", default=None)
+        parser.add_argument("prompt", help="The prompt (or tag, or id if -I is passed) for searching content", type=str, nargs="?", default=None)
         parser.add_argument("-n", "--number", help="The number of images to download.", type=int, default=10)
-        parser.add_argument("-i", "--info", help="Get the information of a post (if -I is passed) or posts instead of downloading", action="store_true")
+        parser.add_argument("-i", "--info", help="Get the information of a post (if -I is passed) or posts instead of downloading", type=str, default=None)
         parser.add_argument("-v", "--verbose", help="Enable verbosity, basically more output when executing", action="store_true")
-        parser.add_argument("-p", "--page", help="Tell the program what page to search", type=int, default=None)
+        parser.add_argument("-p", "--page", help="What page to search", type=int, default=0)
         parser.add_argument("-c", "--comments", help="View a post's comments from an ID", action="store_true")
         parser.add_argument("-t", "--thumbnail", help="Only download the thumbnail instead of the post image, helps speed the program", action="store_true")
-        parser.add_argument("-o", "--output", help="Where the images will be downloaded, default is 'r34_out'", type=str)
-        parser.add_argument("-T", "--tag-search", help="Search the type, count (n. posts) and id of a tag", action="store_true")
+        parser.add_argument("-o", "--output", help="Directory of where the images will be downloaded, supports file renaming syntax", type=str)
+        parser.add_argument("-oJ", "--output-json", help="Downloads the metadata (in JSON format)", type=str)
+        parser.add_argument("-m", "--metadata", help="Download content from a custom metadata (obtained using -oJ)", type=str)
+        parser.add_argument("-T", "-ts", "--tag-search", help="Search the type, count (n. posts) and id of a tag", action="store_true")
         parser.add_argument("-q", "--quiet", help="Disables output when running R34Sch.", action="store_true")
-        parser.add_argument("-I", "--id", help="Download from an ID.", action="store_true")
+        parser.add_argument("-I", "--id", help="Download from an ID/IDs.", type=str, default=None)
         parser.add_argument("-P", "--report-type", help="Change report file type, default is csv, options are: csv; txt; none.", type=str, default="csv")
-        parser.add_argument("-r", "--rating", help="Filter posts by rating, options are: safe, questionable and explicit, can also be combined but have to be seperated by commas. (safe,questionable; explicit,safe ...)", type=str, default="all")
-        parser.add_argument("-e", "--extension", help="Filter posts by extension, options are: png, jpg, jpeg, gif & mp4, can also be combined but have to be seperated by commas. (mp4,gif; png,jpeg,jpg; gif,png ...)", type=str, default="all")
-        parser.add_argument("-s", "--search", help="Search for posts instead of downloading.", action="store_true")
+        parser.add_argument("-r", "--rating", help="Filter posts by rating, options are: safe, questionable and explicit, can also be combined but have to be separated by commas. (safe,questionable; explicit,safe ...)", type=str, default="all")
+        parser.add_argument("-e", "--extension", help="Filter posts by extension, options are: png, jpg, jpeg, gif & mp4, can also be combined but have to be separated by commas. (mp4,gif; png,jpeg,jpg; gif,png ...)", type=str, default="all")
+        parser.add_argument("-a", "--autocomplete", help="Autocomplete tags instead of downloading.", action="store_true")
         parser.add_argument("--no-write", help="Disable writing an archive after downloading", action="store_true")
-        parser.add_argument("--load-config", help="Load the configuration file: r34sch.cfg, basically required, for more information read the README.md file", action="store_true")
-        parser.add_argument("--exclude-ai", help="Filter AI posts. Rejects a post from downloading if in one of its tags containes \'ai_\'.", action="store_true")
+        parser.add_argument("--load-config", help="(<1.3) Load the configuration file: r34sch.cfg, basically required, for more information read the README.md file", action="store_true")
+        parser.add_argument("--exclude-ai", help="Filter AI posts. Rejects a post from downloading if in one of its tags contains \'ai_\'.", action="store_true")
         parser.add_argument("-R", "--random", help="Randomize posts.", action="store_true")
         parser.add_argument("--only-image", help="Retrieve only images", action="store_true")
         parser.add_argument("--only-video", help="Retrieve only videos", action="store_true")
@@ -159,15 +83,45 @@ def main():
         parser.add_argument("-l","--list-cache", help="View the currently cached/archived downloads.", action="store_true")
         parser.add_argument("-d","--delete",help="Delete a specific cache/archive, please do -l or --list-cache first", type=str)
         parser.add_argument("--no-color", help="Disable colored output when execution.", action="store_true")
+        parser.add_argument("--login", help="Login directly using the api_key string on boorus (& other sites by changing -s)", type=str, default=None)
+        parser.add_argument("--empty-threshold", help="Advanced, modify threshold of empty lists while scraping pages", type=int, default=3)
+        parser.add_argument("-b", "--blacklist", help="Blacklist tags, add stuff that you don't want to download (-b saves in ~/.r34sch/r34sch.cfg)", type=str, default=None)
+        parser.add_argument("-f", "--filename", help="Filename renaming tool, see RENAME.md for more info.", type=str, default="{id}.{ext}")
         args=parser.parse_args()
-        
+
+        os.makedirs(constants.R34SCH_FOLDER, exist_ok=True)
+        os.makedirs(constants.CACHE_FOLDER, exist_ok=True)
+        os.makedirs(constants.TEMP_FOLDER, exist_ok=True)
+
         # do some cleaning
         import shutil
         from r34sch import api, utils
 
-        shutil.rmtree(constants.TEMP_FOLDER)
+        constants.API_THUMB_DOWNLOAD = bool(args.thumbnail)
+        constants.EXCLUDE_AI         = bool(args.exclude_ai)
+        constants.RANDOM             = bool(args.random)
+        constants.ONLY_IMAGE         = bool(args.only_image)
+        constants.ONLY_VIDEO         = bool(args.only_video)
+        constants.VERBOSE            = bool(args.verbose)
+        constants.NO_COLOR           = bool(args.no_color)
+        constants.RATING             = args.rating
+        constants.EXTENSION          = args.extension
+        constants.REPORT_TYPE        = args.report_type
+        constants.RENAME_PROMPT      = args.filename
+
+        shutil.rmtree(constants.TEMP_FOLDER, ignore_errors=True)
         os.makedirs(constants.TEMP_FOLDER)
-        
+
+        if args.load_config:
+            config.loadcfg()
+            exit(0)
+
+        if args.login:
+            utils.login_cli(args.login)
+            exit(0)
+
+        if not args.output: args.output = "r34sch_output"
+
         if args.no_color:
             import sys, re
             class ColorStripper:
@@ -181,27 +135,22 @@ def main():
         if args.clear_cache:   utils.clear_cache()
         if args.list_cache:    utils.list_archives()
 
-        constants.API_THUMB_DOWNLOAD = bool(args.thumbnail)
-        constants.EXCLUDE_AI         = bool(args.exclude_ai)
-        constants.RANDOM             = bool(args.random)
-        constants.ONLY_IMAGE         = bool(args.only_image)
-        constants.ONLY_VIDEO         = bool(args.only_video)
-        constants.VERBOSE            = bool(args.verbose)
-        constants.NO_COLOR           = bool(args.no_color)
-        constants.RATING             = args.rating
-        constants.EXTENSION          = args.extension
-        constants.REPORT_TYPE        = args.report_type
+        if args.delete:
+            utils.delete_archive(args.delete)
+            exit(0)
 
-        from r34sch.ui import c_ui
-        RED    = c_ui.RED
-        YELLOW = c_ui.YELLOW
-        GREEN  = c_ui.GREEN
-        BLUE   = c_ui.BLUE
-        END    = c_ui.END
-        RED_BG = c_ui.RED_BG
+        if args.blacklist:
+            config.add_blacklist(args.blacklist)
+            exit(0)
+
+        if not os.path.exists(constants.CONFIG_PATH): parser.error(f"no config file found in {constants.CONFIG_PATH}; create one or login with --login <API_KEY>")
+        try: cfg = config.extractcfg()
+        except Exception as e: parser.error(f"could not read configuration from {constants.CONFIG_PATH}: {e}")
+
+        rename.get_prompt_from_main(args.prompt, args.output)
+
+        if args.number <= 0: parser.error("-n cannot be zero or a negative")
         
-        print(f"{GREEN}R34Sch {constants.VERSION}{END}")
-
         if args.comments:
             alas = api.getComments(args.prompt)
             api.parseComments(alas)
@@ -219,70 +168,103 @@ def main():
             print(f"Type:\t{lol1["type"]} ({type_name}) (Ambiguous: {lol1["ambiguous"]})\nCount:\t{lol1["count"]}\nID:\t{lol1["id"]}")
             exit(0)
 
-        if args.delete:
-            utils.delete_archive(args.delete)
-            exit(0)
-        # it's and not &&!!
         if args.only_image and args.only_video:
             print(f"r34sch: {RED}error:{END} you cannot pass both --only-image and --only-video")
             exit(1)
 
-        if args.search:
+        if args.autocomplete:
             api.searchapi(args.prompt)
             exit(0)
 
-        if args.load_config:
-            from r34sch.config import loadcfg
-            loadcfg()
+        if args.info:
+            if args.id: posts = api.getFromId(args.id)
+            else: posts = api.recursePosts(args.number, args.prompt, args.page, args.empty_threshold, no_progress=True)
+            api.getInfo(posts, ext=args.info)
             exit(0)
 
-        if args.info:
-            posts = api.getFromId(args.prompt) if args.id else api.getPostsFromApi(limit=args.number, tags=args.prompt, rating=args.rating, pid=args.page)
-            api.getInfo(posts)
+        if args.output_json:
+            if not args.id: posts = api.recursePosts(limit=args.number, tags=args.prompt, empty_threshold=args.empty_threshold) 
+            else: api.getFromId(args.id)
+            with open(args.output_json, 'w', encoding='utf-8') as f:
+                json.dump(posts, f, ensure_ascii=False, indent=4)
             exit(0)
 
         if args.id:
             print(f"{BLUE}-->{END} Verifying hashes...")
             utils.verify_hashes(os.path.join(constants.CACHE_FOLDER, "hashes"), constants.CACHE_FOLDER)
             ui.run_spinner("--> obtaining post...")
-            posts = api.getFromId(args.prompt)
+            posts = api.getFromId(args.id)
             ui.stop_spinner()
             time.sleep(0.125)
+            check_if_long_path_windows(os.path.abspath(args.output))
+            downloadApi(posts, args.id, args.output if args.output else "r34sch_output", gen_archive=False)
+            if constants.REPORT_TYPE != "none":
+                ui.run_spinner("--> Generating report...")
+                post_ids = utils.gen_post_ids(posts, args.output)
+                vb_print(f"Post Ids: {post_ids}; rp Type: {constants.REPORT_TYPE}")
+                rp_out = utils.write_report(utils.report_directory(post_ids, args.output), post_ids, rp_type=constants.REPORT_TYPE)
+                ui.stop_spinner()
+            print(f"{GREEN}Successfully downloaded {len(posts)} posts{END}")
+            exit(0)
+
+        if args.metadata:
+            try:
+                ui.run_spinner(f"{BLUE}-->{END} Checking '{args.metadata}'...")
+                with open(args.metadata, 'r') as f: posts = json.load(f)
+                for i in posts:
+                    for j in translators.JSON_KEYS: vb_print(posts[posts.index(i)][j])
+            except KeyError:
+                print(f"r34sch: {RED}error:{END} invalid metadata, please redownload using -oJ")
+                ui.stop_spinner()
+                exit(1)
+            except Exception as e:
+                print(f"r34sch: {RED}error:{END} error when decoding json: {e}")
+                ui.stop_spinner()
+                exit(1)
+            finally: ui.stop_spinner()
+            if constants.EXCLUDE_AI: posts = utils.filter_ai(posts)
+            if constants.ONLY_IMAGE: posts = utils.api_only_image(posts)
+            if constants.ONLY_VIDEO: posts = utils.api_only_video(posts)
+            posts = utils.filter_rating(posts, constants.RATING)
+            posts = utils.filter_extension(posts, constants.EXTENSION)
+            posts = rename.rename(constants.RENAME_PROMPT, posts)
+            vb_print("Preparing to download ...")
+            print(f"{BLUE}-->{END} Verifying hashes...")
+            check_if_long_path_windows(os.path.abspath(args.output))
+            utils.verify_hashes(os.path.join(constants.CACHE_FOLDER, "hashes"), constants.CACHE_FOLDER)
             downloadApi(posts, args.prompt, args.output if args.output else "r34sch_output", gen_archive=False)
             if constants.REPORT_TYPE != "none":
-                ui.run_spinner("-> generating report file ...")
-                post_ids = utils.gen_post_ids(posts, args.output if args.output else "r34sch_output")
+                ui.run_spinner("--> Generating report...")
+                post_ids = utils.gen_post_ids(posts, args.output)
                 vb_print(f"Post Ids: {post_ids}; rp Type: {constants.REPORT_TYPE}")
-                rp_out = utils.write_report(args.output if args.output else "r34sch_output", post_ids, rp_type=constants.REPORT_TYPE)
+                rp_out = utils.write_report(utils.report_directory(post_ids, args.output), post_ids, rp_type=constants.REPORT_TYPE)
                 ui.stop_spinner()
-                print(f"{GREEN}Download successful!\n-> Report file:\t{rp_out}\n-> Directory:\t{args.output if args.output else "r34sch_output"}{END}")
+            print(f"{GREEN}Successfully downloaded {len(posts)} posts{END}")
             exit(0)
 
+        if args.prompt is None or not args.prompt.strip(): parser.error("a prompt is required for this command")
+        args.prompt = f"{args.prompt} {cfg['blacklist']}".strip()
+        
         if os.path.exists(CONFIG_PATH):
+            vb_print("Preparing to download ...")
             print(f"{BLUE}-->{END} Verifying hashes...")
             utils.verify_hashes(os.path.join(constants.CACHE_FOLDER, "hashes"), constants.CACHE_FOLDER)
-            ui.run_spinner("--> obtaining posts...")
-            posts = api.getPostsFromApi(args.number, args.prompt, args.rating, args.page)
-            ui.stop_spinner()
-            time.sleep(0.125)
-            c_posts = utils.read_cached_archive(args.prompt, args.output if args.output else "r34sch_output", posts)
+            if args.page: posts = api.getPostsFromApi(args.number, args.prompt, args.rating, args.page)
+            else:         posts = api.recursePosts(limit=args.number, tags=args.prompt, empty_threshold=args.empty_threshold)
+            print(f"{BLUE}[i]{END} retrieved {YELLOW}{len(posts)}{END} posts")
+            if not args.prompt == '': c_posts = utils.read_cached_archive(args.prompt, args.output if args.output else "r34sch_output", posts)
+            else: c_posts = posts
+            check_if_long_path_windows(os.path.abspath(args.output))
             downloadApi(c_posts, args.prompt, args.output if args.output else "r34sch_output", gen_archive=False if args.no_write else True)
             if constants.REPORT_TYPE != "none":
-                ui.run_spinner("-> generating report file ...")
-                post_ids = utils.gen_post_ids(posts, args.output if args.output else "r34sch_output")
+                ui.run_spinner("--> Generating report...")
+                post_ids = utils.gen_post_ids(posts, args.output)
                 vb_print(f"Post Ids: {post_ids}; rp Type: {constants.REPORT_TYPE}")
-                rp_out = utils.write_report(args.output if args.output else "r34sch_output", post_ids, rp_type=constants.REPORT_TYPE)
+                rp_out = utils.write_report(utils.report_directory(post_ids, args.output), post_ids, rp_type=constants.REPORT_TYPE)
                 ui.stop_spinner()
-                print(f"{GREEN}Download successful!\n-> Report file:\t{rp_out}\n-> Directory:\t{args.output if args.output else "r34sch_output"}{END}")
+            print(f"{GREEN}Successfully downloaded {len(c_posts)} posts{END}")
 
             exit(0)
-        else:
-            # default to old scraping tools
-            print(f"[!] {YELLOW}you are running the old parser tool because you don't have the r34sch.cfg file loaded, such options like --exclude-ai, --random and etc are not supported in this mode.{END} this mode is going to be removed soon")
-            main_old(prompt=args.prompt,
-                pid=1 if args.page == None else args.page,
-                hd_image=False if args.thumbnail else True,
-                images=args.number, output=args.output)
     except Exception as e:
         print(f"r34sch: {RED}error:{END} {e}")
         exit(1)

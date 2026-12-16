@@ -16,14 +16,16 @@
 
 # R34Sch Utilities/Miscellaneous Stuff
 
-def percent(min_n, max_n) -> float: return (min_n/max_n)*100
+def percent(min_n, max_n) -> float:
+    if min_n > max_n: return 100.00
+    else: return  (min_n/max_n)*100
 
-import shutil, hashlib, subprocess
+import shutil, hashlib, subprocess, platform
 import base64, os, tarfile, sys, json
 from r34sch import constants
 from r34sch.ui import fill_print, progress
-from r34sch import ui
-
+from r34sch import ui, api, rename
+from r34sch import config, translators
 from r34sch.ui import c_ui
 RED    = c_ui.RED
 YELLOW = c_ui.YELLOW
@@ -49,7 +51,7 @@ def filter_ai(posts):
 def filter_rating(posts, rating:str):
     o_posts = [] # output posts
     if rating == "all": return posts
-    rating = rating.split(',')
+    rating = rating.replace(' ', '').split(',')
     for post in posts:
         for i in rating:
             if i in ["safe", "questionable", "explicit"]:
@@ -64,7 +66,7 @@ def filter_rating(posts, rating:str):
 def filter_extension(posts, ext:str):
     o_posts = []
     if ext == "all": return posts
-    ext = ext.split(',')
+    ext = ext.replace(' ', '').split(',')
     for post in posts:
         for i in ext:
             if i in ["png","gif","mp4","jpeg","jpg"]:
@@ -77,8 +79,8 @@ def filter_extension(posts, ext:str):
                 exit(1)
     return o_posts
 
-def api_only_image(posts):   return [p for p in posts if p["image"].endswith((".png", ".jpeg", ".jpg", ".gif"))]
-def api_only_video(posts):   return [p for p in posts if p["image"].endswith((".mp4"))]
+def api_only_image(posts: list[dict]) -> list[dict]: return [p for p in posts if p["ext"] in ["png", "jpeg", "jpg", "gif"]]
+def api_only_video(posts: list[dict]) -> list[dict]: return [p for p in posts if p["ext"] == "mp4"]
 
 def secure(fpath):
     vb_print(f"secure(): securing {os.path.abspath(fpath)}...")
@@ -95,6 +97,7 @@ def encode_b64(name: str): return base64.urlsafe_b64encode(name.encode("utf-8"))
 def decode_b64(name: str): return base64.urlsafe_b64decode(name.encode("utf-8")).decode("utf-8")
 
 def write_report(report_path, post_ids, rp_type="csv"):
+    # TODO: remind me that URL has to be changed
     # f"{constants.URL}/index.php?page=post&s=view&id={post_id}"
     if rp_type == "csv":
         rppth = os.path.join(report_path, "report.csv")
@@ -102,8 +105,10 @@ def write_report(report_path, post_ids, rp_type="csv"):
             f.write("Filename,Path,ID,MD5,SHA256,URL")
             for fname in post_ids:
                 # {filename: id, ...}
-                hash_md5    = hashlib.md5(open(fname,'rb').read()).hexdigest()
-                hash_sha256 = hashlib.sha256(open(fname,'rb').read()).hexdigest()
+                with open(fname, 'rb') as image:
+                    file_bytes = image.read()
+                hash_md5    = hashlib.md5(file_bytes).hexdigest()
+                hash_sha256 = hashlib.sha256(file_bytes).hexdigest()
                 file_report = f"{os.path.basename(fname)},{fname},{post_ids[fname]},{hash_md5},{hash_sha256},{constants.URL}/index.php?page=post&s=view&id={post_ids[fname]}"
                 f.write(f"\n{file_report}")
                 vb_print(f"write_report(): Wrote: {file_report}")
@@ -112,8 +117,10 @@ def write_report(report_path, post_ids, rp_type="csv"):
         rppth = os.path.join(report_path, "report.txt")
         with open(rppth, "w") as f:
             for fname in post_ids:
-                hash_md5    = hashlib.md5(open(fname,'rb').read()).hexdigest()
-                hash_sha256 = hashlib.sha256(open(fname,'rb').read()).hexdigest()
+                with open(fname, 'rb') as image:
+                    file_bytes = image.read()
+                hash_md5    = hashlib.md5(file_bytes).hexdigest()
+                hash_sha256 = hashlib.sha256(file_bytes).hexdigest()
                 file_report = f"Filename: {os.path.basename(fname)}\nPath: {fname}\nID: {post_ids[fname]}\nMD5: {hash_md5}\nSHA-256: {hash_sha256}\nURL: {constants.URL}/index.php?page=post&s=view&id={post_ids[fname]}"
                 f.write(f"{file_report}\n---\n")
                 vb_print(f"write_report(): Wrote: {file_report}")
@@ -123,9 +130,15 @@ def write_report(report_path, post_ids, rp_type="csv"):
 def gen_post_ids(meta, out):
     post_ids = {}
     for m in meta:
-        abc = os.path.abspath(os.path.join(out, m["image"]))
-        post_ids[abc] = m["id"]
+        post_out = rename.rename_str(out, m)
+        path = os.path.abspath(os.path.join(post_out, m["image"]))
+        if os.path.isfile(path): post_ids[path] = m["id"]
     return post_ids
+
+def report_directory(post_ids, output_template):
+    directories = [os.path.dirname(path) for path in post_ids]
+    if not directories: return os.path.abspath(output_template)
+    return os.path.commonpath(directories)
 
 def gen_hashes(directory_to_hash, block=65536):
     vb_print(f"directory_to_hash: {directory_to_hash}")
@@ -147,7 +160,9 @@ def verify_hashes(hashfile, base_dir):
                 if len(parts) == 2:
                     hsh, fpath = parts
                     entries.append((parts[0], parts[1]))
-                else: print('Error parsing hashes file: Invalid syntax...\nYou shouldn\'t modify this file!')
+                else:
+                    print('Error parsing hashes file: Invalid syntax...\nYou shouldn\'t modify this file!')
+                    exit(1)
         def check(fname, expect):
             h = hashlib.sha256()
             with open(fname, 'rb') as f:
@@ -158,15 +173,14 @@ def verify_hashes(hashfile, base_dir):
             if filepath == "hashes": continue
             vb_print(f"Path is {filepath}")
             if not os.path.exists(filepath): print(f"r34sch: {YELLOW}warn:{END} file not found: {filepath}")
-            elif check(filepath, exp_hash): print(f"{GREEN}-->{END} Verified: {filepath}")
+            elif check(filepath, exp_hash):
+                print(ui.fill_print("", " "), end='\r')
+                print(f"{GREEN}-->{END} Verified: {decode_b64(os.path.basename(filepath).split('.')[0])}", end='\r')
             else:
                 print(f"{RED}-->{END} Hash does not match: {filepath}. Removing.")
                 os.remove(filepath)
-    else:
-        vb_print("Thought you were slick huh? Too bad.")
-        shutil.rmtree(base_dir)
-        os.makedirs(base_dir, exist_ok=True)
-
+        print()
+    else: raise FileNotFoundError("'hashes' file not found")
 
 # -- CACHE --
 
@@ -205,6 +219,7 @@ def create_cached_archive(dw_files, tag:str, meta):
     if os.path.exists(catalog_path): os.remove(catalog_path) # Remove existing metadata.json
     vb_print(f"temp folder: {os.listdir(constants.TEMP_FOLDER)}")
     with open(catalog_path,"w",encoding="utf-8") as f: json.dump(meta, f, indent=4)
+    print(f"{BLUE}-->{END} Creating archive...")
     with tarfile.open(arch_path,"w:gz") as tar:
         for f in dw_files:
             tar.add(f,arcname=os.path.basename(f))
@@ -212,10 +227,10 @@ def create_cached_archive(dw_files, tag:str, meta):
             progress(percent(dw_files.index(f)+1,len(dw_files)))
         tar.add(catalog_path,arcname="Metadata.json")
         secure(arch_path)
-    print(f"{BLUE}-->{END} Creating hashes file...")
+    ui.run_spinner(f"{BLUE}-->{END} Hashing archive...")
     hshfile = gen_hashes(constants.CACHE_FOLDER)
     vb_print(f"Generated hash at {hshfile}")
-    print(f"{YELLOW}    Created archive.{END}")
+    ui.stop_spinner()
     return arch_path
 
 def read_cached_archive(tag, out, meta):
@@ -229,35 +244,49 @@ def read_cached_archive(tag, out, meta):
         vb_print(f"[cache] Checked {d}")
         if tag_b64 == d:
             print(f"{BLUE}-->{END} Found existing archive for {tag}, extracting...")
-            extr_path = os.path.join(constants.TEMP_FOLDER, tag)
+            extr_path = os.path.abspath(os.path.join(constants.TEMP_FOLDER, tag_b64))
             with tarfile.open(os.path.join(constants.CACHE_FOLDER, str(d)+".tar.gz")) as f:
-                existing = f.getnames()
-                vb_print(f"Existing (archive): {existing}")
-                # f.extractall(out, members=track_extract_prg(f))
-                for m in existing:
-                    f.extract(member=m, path=extr_path)
-                    progress(percent(existing.index(m)+1,len(existing)))
-            print(f"{GREEN}-->{END} Extracted {len(existing)} images.")
+                members = f.getmembers()
+                vb_print(f"Existing (archive): {[member.name for member in members]}")
+                for index, member in enumerate(members, 1):
+                    if not (member.isfile() or member.isdir()):
+                        raise ValueError(f"cannot extract unsupported archive member: {member.name}")
+                    mem_path = os.path.abspath(os.path.join(extr_path, member.name))
+                    try:
+                        within_extraction_dir = os.path.normcase(
+                            os.path.commonpath([extr_path, mem_path])
+                        ) == os.path.normcase(extr_path)
+                    except ValueError:
+                        within_extraction_dir = False
+                    if not within_extraction_dir:
+                        raise ValueError(f"cannot extract: path traversal detected on {member.name}")
+                    f.extract(member=member, path=extr_path)
+                    progress(percent(index, len(members)))
             with open(os.path.join(extr_path,"Metadata.json")) as f: mdata_json = json.load(f)
             # filters
             if constants.EXCLUDE_AI: mdata_json = filter_ai(mdata_json)
-            if constants.ONLY_IMAGE: mdata_json = api_only_image(mdata_json) # TO TEST
+            if constants.ONLY_IMAGE: mdata_json = api_only_image(mdata_json)
             if constants.ONLY_VIDEO: mdata_json = api_only_video(mdata_json)
             mdata_json = filter_rating(mdata_json, constants.RATING)
             mdata_json = filter_extension(mdata_json, constants.EXTENSION)
+            mdata_json = rename.rename(constants.RENAME_PROMPT, mdata_json)
+            os.remove(os.path.join(extr_path,"Metadata.json"))
             vb_print(f"Metadata.json: {mdata_json}")
             imgs = [m["image"] for m in mdata_json]
-            print(f"{BLUE}-->{END} Copying {len(imgs)} images to {out}...")
-            if not os.path.exists(out): os.makedirs(out)
-            for img in imgs:
-                shutil.copy2(os.path.join(extr_path,img),os.path.join(out,img))
+            print(f"{BLUE}-->{END} Copying {len(imgs)} images...")
+            output_template = out
+            for post in mdata_json:
+                img = post["image"]
+                post_out = os.path.abspath(rename.rename_str(output_template, post))
+                os.makedirs(post_out, exist_ok=True)
+                shutil.copy2(os.path.join(extr_path,img),os.path.join(post_out,img))
                 progress(percent(imgs.index(img)+1,len(imgs)))
             print(f"{GREEN}-->{END} Success.")
             n_imgs = [n["image"] for n in meta if n["image"] not in set(imgs)]
             vb_print(f"read_cached_archive:\n\timages: {imgs}\n\tnew imgs: {n_imgs}\n\tReturn: {[m for m in meta if m["image"] in n_imgs]}")
             shutil.rmtree(constants.TEMP_FOLDER)
             os.makedirs(constants.TEMP_FOLDER, exist_ok=True)
-            return   [m for m in meta if m["image"] in n_imgs]
+            return [m for m in meta if m["image"] in n_imgs]
     return meta
 
 def delete_archive(archive):
@@ -268,12 +297,14 @@ def delete_archive(archive):
         exit(1)
     vb_print("Found, deleting ...")
     os.remove(arch_p)
+    vb_print("regen hashes")
+    gen_hashes(constants.CACHE_FOLDER)
     vb_print("OK")
 
 def list_archives():
     files = [os.path.splitext(f)[0].split('.')[0] for f in os.listdir(constants.CACHE_FOLDER)]
     vb_print(f"{files}",flush=True)
-    names = [decode_b64(str(a)) for a in files]
+    names = [decode_b64(str(a)) for a in files if a != "hashes"]
     for n in names: print(f"--> {YELLOW}{n}{END}")
     if not names:   print("[ * But nobody came... ]")
     exit(0)
@@ -282,3 +313,39 @@ def clear_cache():
     shutil.rmtree(constants.CACHE_FOLDER)
     os.makedirs(constants.CACHE_FOLDER, exist_ok=True)
     exit(0)
+
+def login_cli(prompt: str, site: str = 'rule34'):
+    try:
+        vb_print(f'got: {prompt}')
+        full = [l.split('=') for l in prompt.split('&')][1:]
+        vb_print(f'split: {full}')
+        if os.path.exists(constants.CONFIG_FILE): file_mode = 'a'
+        else: file_mode = 'w'
+        with open(constants.CONFIG_FILE, file_mode) as f:
+            if site == "rule34": f.write(f"[rule34]\napi_key={full[0][1]}\nuser_id={full[1][1]}")
+            # add more sites here ,,,
+        config.loadcfg()
+        os.remove('r34sch.cfg')
+        lol = api.getPostsFromApi(limit=10, tags='', rating='all')
+        vb_print(f'return: {lol}')
+        return full
+    except Exception as e:
+        print(f"r34sch: {RED}error:{END} invalid api key: {e}")
+        exit(1)
+
+def check_if_long_path_windows(output):
+    if len(output) >= 260 and platform.system().lower() == "windows":
+        if not rename.check_long_paths_windows():
+            print(f"r34sch: {YELLOW}warn:{END} output is larger than 260 bytes (long paths not enabled). ")
+            print(ui.fill_print("-", "-"))
+            ch = input("Enable long paths now? (requires administrator privileges) (y/N): ")
+            if ch.lower() == 'n' or ch == '':
+                print(f"Aborted.")
+                exit(1)
+            elif ch.lower() == 'y':
+                rename.enable_long_paths_windows()
+                print(f"{GREEN}Done.{END} Reboot your computer for changes to take effect.")
+                exit(0)
+            else:
+                print(f"r34sch: {RED}error:{END} invalid option.")
+                exit(1)

@@ -16,34 +16,54 @@
 
 import os, shutil, sys
 from r34sch.constants import CONFIG_FILE, R34SCH_FOLDER, CONFIG_PATH, CACHE_FOLDER, TEMP_FOLDER
-from r34sch import ui
-from r34sch.utils import secure
-
+from r34sch import ui, utils
+import configparser
 from r34sch.ui import c_ui
 RED = c_ui.RED
 END = c_ui.END
 
 def loadcfg():
     if CONFIG_FILE in os.listdir(os.getcwd()):
-        os.makedirs(R34SCH_FOLDER, exist_ok=True)
-        os.makedirs(CACHE_FOLDER, exist_ok=True)
-        os.makedirs(TEMP_FOLDER, exist_ok=True)
         shutil.copyfile(CONFIG_FILE, CONFIG_PATH)
-        secure(CONFIG_FILE)
+        utils.secure(CONFIG_PATH)
     else:
         print(f"r34sch: {RED}error:{END} no config file found, is the config named {CONFIG_FILE}?")
+        exit(1)
+
+def add_blacklist(tag: str, config = CONFIG_PATH) -> None:
+    if not os.path.exists(config):
+        print(f"r34sch: {RED}error:{END} no config file found")
+        exit(1)
+    with open(config, 'r') as i: lines = i.readlines()
+    BLACKLIST_EXISTS = False
+    nlines = []
+    for line in lines:
+        if line.startswith("blacklist="):
+            BLACKLIST_EXISTS = True
+            newl =  line.strip()[:-1]
+            newl += f" {tag}\"\n"
+            nlines.append(newl)
+        else: nlines.append(line)
+    if not BLACKLIST_EXISTS: nlines.append(f"blacklist=\"{tag}\"\n")
+    with open(config, 'w') as o: o.writelines(nlines)
+    utils.secure(CONFIG_PATH)
+
 def extractcfg():
-    if os.path.exists(CONFIG_PATH):
-        creds = {}
-        with open(CONFIG_PATH) as cfg:
-            cfg.seek(0)
-            config = str(cfg.read()).splitlines() # holy shit
-            for line in config:
-                if line.startswith('api_key='):   creds['api_key']=line.removeprefix('api_key=')
-                elif line.startswith('user_id='): creds['user_id']=line.removeprefix('user_id=')
-                elif line.startswith('cookie='):  creds['cookie']=line.removeprefix('cookie=')
-            # if 'cookies' in cfg.read():
-            #     cookies = cfg.read().strip('=')[3]
-            #     creds['cookies']=cookies
-        return creds
-    else: return False
+    if not os.path.exists(CONFIG_PATH): return False
+    creds  = {"blacklist": ""}
+    config = configparser.ConfigParser()
+    config.read(CONFIG_PATH)
+    for c in config:
+        if c == "rule34": # rule34 parser
+            if all(k in config[c] for k in ['api_key', 'user_id']):
+                creds["rule34"] = {
+                    "api_key": config[c]["api_key"],
+                    "user_id": config[c]["user_id"]
+                }
+                if 'blacklist' in list(config[c]):
+                    ex_tags = [f"-{t}" for t in str(config[c]["blacklist"]).replace("\"", '').split()]
+                    creds["blacklist"] = " ".join(ex_tags).strip()
+            else:
+                print(f"r34sch: {RED}error:{END} invalid {c} config syntax")
+                exit(1)
+    return creds

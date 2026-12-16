@@ -16,7 +16,8 @@
 
 import os
 
-VERSION       = "1.3"
+VERSION       = "1.4"
+JSON_VERSION  = "0"
 
 # urls
 URL           = "https://rule34.xxx"
@@ -39,6 +40,8 @@ RANDOM             = False
 ONLY_IMAGE         = False
 ONLY_VIDEO         = False
 NO_COLOR           = False
+API_KEEP_IMAGE     = False # unused
 RATING             = "all"
 EXTENSION          = "all"
 REPORT_TYPE        = "csv"
+RENAME_PROMPT      = "{id}.{ext}"
